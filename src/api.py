@@ -1,7 +1,8 @@
-import httpx
 import asyncio
-import time
+from urllib.parse import quote
 from typing import Any, Dict, List, Optional
+
+import httpx
 
 from . import cache
 
@@ -11,22 +12,46 @@ RETRIES = 3
 BACKOFF_FACTOR = 0.5
 
 
+class CountryLookupError(RuntimeError):
+    """Raised when a country could not be fetched after retries."""
+
+
+class CountryNotFoundError(CountryLookupError):
+    """Raised when the API says the country does not exist."""
+
+
+def _is_retryable_status(status_code: int) -> bool:
+    return status_code == 429 or status_code >= 500
+
+
 async def _get_with_retries(client: httpx.AsyncClient, url: str) -> httpx.Response:
     backoff = BACKOFF_FACTOR
     for attempt in range(1, RETRIES + 1):
         try:
             resp = await client.get(url)
-            if resp.status_code == 429:
-                ra = resp.headers.get("Retry-After")
-                if ra:
-                    try:
-                        await asyncio.sleep(int(ra))
-                    except Exception:
-                        pass
+            if resp.status_code == 404:
                 resp.raise_for_status()
+            if _is_retryable_status(resp.status_code):
+                if attempt == RETRIES:
+                    resp.raise_for_status()
+                if resp.status_code == 429:
+                    retry_after = resp.headers.get("Retry-After")
+                    if retry_after:
+                        try:
+                            await asyncio.sleep(float(retry_after))
+                        except Exception:
+                            pass
+                    else:
+                        await asyncio.sleep(backoff)
+                else:
+                    await asyncio.sleep(backoff)
+                backoff *= 2
+                continue
             resp.raise_for_status()
             return resp
-        except (httpx.RequestError, httpx.HTTPStatusError) as e:
+        except httpx.HTTPStatusError:
+            raise
+        except httpx.RequestError:
             if attempt == RETRIES:
                 raise
             await asyncio.sleep(backoff)
@@ -38,7 +63,7 @@ async def fetch_country(name: str, client: Optional[httpx.AsyncClient] = None) -
 
     Returns the first match or raises on repeated failure.
     """
-    key = f"country:{name.lower()}"
+    key = f"country:{name.lower().strip()}"
     cached = cache.get_cached(key)
     if cached:
         return cached
@@ -48,8 +73,13 @@ async def fetch_country(name: str, client: Optional[httpx.AsyncClient] = None) -
         client = httpx.AsyncClient(timeout=DEFAULT_TIMEOUT)
         close = True
     try:
-        url = f"{BASE}/name/{name}"
-        resp = await _get_with_retries(client, url)
+        url = f"{BASE}/name/{quote(name.strip())}"
+        try:
+            resp = await _get_with_retries(client, url)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                raise CountryNotFoundError(name) from exc
+            raise CountryLookupError(str(exc)) from exc
         data = resp.json()
         result = data[0] if isinstance(data, list) and data else data
         try:

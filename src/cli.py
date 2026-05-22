@@ -25,6 +25,7 @@ def compare(country1: str, country2: str, field: Optional[str] = typer.Option("p
         raise typer.Exit(code=2)
 
     typer.echo(f"Fetching {country1} and {country2}...")
+    had_error = False
     try:
         data = asyncio.run(api.fetch_countries([country1, country2]))
     except Exception as e:
@@ -36,9 +37,20 @@ def compare(country1: str, country2: str, field: Optional[str] = typer.Option("p
         if not item:
             typer.secho(f"No data for {name}", fg=typer.colors.RED)
             continue
+        if isinstance(item, Exception):
+            typer.secho(f"{name}: API error: {item}", fg=typer.colors.RED)
+            had_error = True
+            try:
+                all_names = asyncio.run(api.fetch_all_names())
+                sugg = utils.fuzzy_suggest(name, all_names, limit=5)
+                if sugg:
+                    typer.echo(f"Did you mean: {', '.join(sugg)} ?")
+            except Exception:
+                pass
+            continue
         if isinstance(item, dict) and "error" in item:
             typer.secho(f"{name}: API error: {item['error']}", fg=typer.colors.RED)
-            # try suggesting
+            had_error = True
             try:
                 all_names = asyncio.run(api.fetch_all_names())
                 sugg = utils.fuzzy_suggest(name, all_names, limit=5)
@@ -52,6 +64,9 @@ def compare(country1: str, country2: str, field: Optional[str] = typer.Option("p
         val = item.get(field)
         display_name = item.get("name", {}).get("common") or name
         typer.echo(f"{display_name}: { _fmt_num(val) }")
+
+    if had_error:
+        raise typer.Exit(code=2)
 
 
 if __name__ == "__main__":

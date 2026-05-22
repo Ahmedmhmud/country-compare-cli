@@ -8,7 +8,7 @@ Quick start (fresh machine):
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-python -m src.cli compare "United States" "Germany" --field population
+python -m src.cli "United States" "Germany" --field population
 ```
 
 This repository contains a small CLI to compare countries using the REST Countries API.
