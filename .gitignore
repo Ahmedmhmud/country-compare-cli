@@ -1,0 +1,5 @@
+.venv
+__pycache__/
+*.pyc
+.country_cache.json
+.env
